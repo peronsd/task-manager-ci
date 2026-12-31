@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.store import TaskStore
 
+import math
+
 
 class TaskCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
