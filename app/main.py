@@ -57,7 +57,7 @@ def create_app(
 
     api = FastAPI(title="Task Manager API", version=app_version, lifespan=lifespan)
 
-    @api.get("/health", tags=["System"])
+    @api.get("/health", tags=["System"], summary="Service readiness")
     def health() -> dict:
         with store.connect() as conn:
             conn.execute("SELECT 1").fetchone()
