@@ -1,0 +1,92 @@
+name: Reusable security checks
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  bandit:
+    name: Python SAST (Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+      - run: |
+          mkdir -p reports
+          bandit -r app -ll -ii -f json -o reports/bandit.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bandit-report
+          path: reports/bandit.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  codeql:
+    name: CodeQL SAST
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: python
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:python"
+
+  secret_detection:
+    name: Gitleaks secret detection
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan tracked git history (redacted)
+        run: |
+          mkdir -p reports
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/repo" -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git --log-opts="--all" --redact=100 --report-format=json --report-path=/repo/reports/gitleaks.json .
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: gitleaks-report
+          path: reports/gitleaks.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  dependency_audit:
+    name: Dependency audit (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+      - run: |
+          mkdir -p reports
+          pip-audit --format json --output reports/pip-audit.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pip-audit-report
+          path: reports/pip-audit.json
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true

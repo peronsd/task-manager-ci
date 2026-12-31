@@ -1,0 +1,107 @@
+name: Reusable Docker build
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        required: true
+    outputs:
+      image_ref:
+        description: Published GHCR image digest (empty when not publishing)
+        value: ${{ jobs.image.outputs.image_ref }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.push.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: build-wheel
+          path: .
+      - name: Verify wheel and build image
+        env:
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          sha256sum -c dist/SHA256SUMS
+          docker build --pull --build-arg APP_VERSION="$APP_VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t task-manager-ci:local .
+      - name: Container smoke test
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          docker run -d --name smoke -e APP_ENV=ci -p 127.0.0.1:8000:8000 task-manager-ci:local
+          for i in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" = healthy ]; then break; fi
+            sleep 2
+          done
+          if [ "$(docker inspect -f '{{.State.Health.Status}}' smoke)" != healthy ]; then
+            docker logs smoke
+            exit 1
+          fi
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          python - <<'PY'
+          import json, os, urllib.request
+          with urllib.request.urlopen("http://127.0.0.1:8000/version", timeout=5) as response:
+              version = json.load(response)
+          assert version == {"version": os.environ["EXPECTED_VERSION"], "environment": "ci"}, version
+          print(version)
+          PY
+          printf '## Docker smoke test\n\nHealthy; version matches build artifact.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove smoke container
+        if: always()
+        run: docker rm -f smoke 2>/dev/null || true
+      - name: Trivy image audit (advisory)
+        continue-on-error: true
+        run: |
+          mkdir -p reports
+          docker save -o "$RUNNER_TEMP/task-manager.tar" task-manager-ci:local
+          docker run --rm \
+            -v "$RUNNER_TEMP/task-manager.tar:/image.tar:ro" \
+            -v "$GITHUB_WORKSPACE/reports:/reports" \
+            aquasec/trivy:0.77.0 image --input /image.tar --scanners vuln \
+            --severity HIGH,CRITICAL --format json --output /reports/trivy.json --exit-code 1
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: trivy-report
+          path: reports/trivy.json
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+      - name: Publish image to GHCR
+        if: inputs.publish
+        id: push
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag task-manager-ci:local "$image"
+          docker push "$image"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+          test -n "$digest"
+          echo "image_ref=$digest" >> "$GITHUB_OUTPUT"
+          printf 'APP_VERSION=%s\nIMAGE_REF=%s\n' "$APP_VERSION" "$digest" > image.env
+          printf '\n## Published image\n\n`%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - if: always() && inputs.publish
+        run: docker logout ghcr.io || true
+      - name: Publish version/digest artifact
+        if: inputs.publish
+        uses: actions/upload-artifact@v6
+        with:
+          name: image-metadata
+          path: image.env
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

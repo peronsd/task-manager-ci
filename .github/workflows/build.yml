@@ -1,0 +1,48 @@
+name: Reusable wheel build
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: Application release tag or SHA
+        value: ${{ jobs.wheel.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+      - name: Determine version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="sha-${GITHUB_SHA:0:8}"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          printf 'BUILD_VERSION=%s\n' "$version" > build.env
+      - name: Build and verify package
+        run: |
+          # Align distribution metadata with a semver release; don't modify the repository.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" pyproject.toml
+          fi
+          python -m build --wheel --outdir dist
+          sha256sum dist/*.whl > dist/SHA256SUMS
+          sha256sum -c dist/SHA256SUMS
+          echo "## Wheel build: $GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
+          cat dist/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: build-wheel
+          path: |
+            dist/
+            build.env
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

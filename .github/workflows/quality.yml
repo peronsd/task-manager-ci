@@ -1,0 +1,81 @@
+name: Reusable code quality
+on:
+  workflow_call:
+    inputs:
+      run_tests:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Ruff Code Quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+      - name: Produce JSON, annotations and summary
+        run: |
+          mkdir -p reports
+          ruff check app tests scripts --exit-zero --output-format=json --output-file=reports/ruff.json
+          python - <<'PY'
+          import json, os
+          findings = json.load(open("reports/ruff.json"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"## Code Quality: {len(findings)} Ruff findings", file=summary)
+          PY
+          ruff check app tests scripts --output-format=github
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ruff-report
+          path: reports/ruff.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  unit_tests:
+    name: Unit tests and coverage
+    if: inputs.run_tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+      - name: Run pytest
+        run: |
+          mkdir -p reports
+          python -m pytest --junitxml=reports/junit.xml --cov=app --cov-report=term-missing --cov-report=xml:reports/coverage.xml --cov-fail-under=80
+      - name: Test summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as ET
+          report = pathlib.Path("reports/junit.xml")
+          coverage = pathlib.Path("reports/coverage.xml")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("## Unit test results", file=out)
+              if report.exists():
+                  root = ET.parse(report).getroot()
+                  suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+                  for metric in ("tests", "failures", "errors", "skipped"):
+                      print(f"- {metric}: {sum(int(s.get(metric, '0')) for s in suites)}", file=out)
+              if coverage.exists():
+                  rate = float(ET.parse(coverage).getroot().get("line-rate", "0")) * 100
+                  print(f"- Application line coverage: {rate:.2f}%", file=out)
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: test-reports
+          path: |
+            reports/junit.xml
+            reports/coverage.xml
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

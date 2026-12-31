@@ -1,0 +1,40 @@
+name: Reusable simulated deployment
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  simulate:
+    name: Stub ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: build-wheel
+          path: .
+      - name: Simulate deploy from verified artifact
+        env:
+          TARGET: ${{ inputs.target }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$TARGET" in dev|test|prod) ;; *) exit 1 ;; esac
+          sha256sum -c dist/SHA256SUMS
+          grep -Fx "BUILD_VERSION=$VERSION" build.env
+          printf 'status=SIMULATED\ncontour=%s\nversion=%s\ncommit=%s\n' "$TARGET" "$VERSION" "$GITHUB_SHA" | tee deploy-status.txt
+          printf '## Deployment simulation: %s\n\nStatus: SIMULATED\n\nVersion: `%s`\n' "$TARGET" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: deploy-status-${{ inputs.target }}
+          path: deploy-status.txt
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
