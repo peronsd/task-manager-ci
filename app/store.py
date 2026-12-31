@@ -28,7 +28,12 @@ class TaskStore:
 
     @staticmethod
     def _task(row: sqlite3.Row) -> dict:
-        return {"id": row["id"], "title": row["title"], "completed": bool(row["completed"])}
+        task_id, title, completed = row
+        return {
+            "id": task_id,
+            "title": title,
+            "completed": bool(completed),
+        }
 
     def list(self) -> list[dict]:
         with self.connect() as conn:

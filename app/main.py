@@ -91,11 +91,17 @@ def create_app(
             raise HTTPException(status_code=404, detail="Task not found")
         return task
 
-    @api.delete("/tasks/{task_id}", status_code=204, tags=["Tasks"])
-    def delete_task(task_id: int) -> Response:
+    @api.delete(
+        "/tasks/{task_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        response_class=Response,
+        tags=["Tasks"],
+    )
+    def delete_task(task_id: int) -> None:
         if not store.delete(task_id):
-            raise HTTPException(status_code=404, detail="Task not found")
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
+            raise HTTPException(
+                status_code=404, detail="Task not found"
+            )
 
     return api
 
